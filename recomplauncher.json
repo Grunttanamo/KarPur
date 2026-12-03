@@ -18,7 +18,7 @@
       "id": "keys",
       "label": "prod.keys from your own console",
       "role": "key",
-      "shared": "switch.prod-keys"
+      "formats": [{ "type": "file", "extensions": ["keys"] }]
     }
   ],
   "start": {
