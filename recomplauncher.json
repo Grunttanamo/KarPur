@@ -3,11 +3,13 @@
   "format": 1,
   "name": "KarPur",
   "repo": "Grunttanamo/KarPur",
-  "game": {
-    "kind": "iso",
-    "label": "Your own Pokemon Scarlet or Violet base game as an XCI cartridge dump. An NSP base game also works in the KarPur Launcher Setup tab when you provide your console firmware folder."
-  },
   "inputs": [
+    {
+      "id": "game",
+      "label": "Your own Pokemon Scarlet or Violet base game as an XCI cartridge dump. An NSP base game also works in the KarPur Launcher Setup tab when you provide your console firmware folder.",
+      "formats": [{ "type": "file", "extensions": ["xci"], "requires": ["keys"] }],
+      "check": { "ids": ["0100A3D008C5C000", "01008F6008C5E000"] }
+    },
     {
       "id": "update",
       "label": "Update 4.0.0 (.nsp)",
@@ -18,7 +20,7 @@
       "id": "keys",
       "label": "prod.keys from your own console",
       "role": "key",
-      "shared": "switch.prod-keys"
+      "formats": [{ "type": "file", "extensions": ["keys"] }]
     }
   ],
   "start": {
@@ -30,7 +32,6 @@
       "--prepare", "--game", "{game}", "--update", "{input:update}",
       "--keys", "{input:keys}", "--target", "{install}"
     ],
-    "label": "Building KarPur from your game files (30-60 minutes)",
-    "timeout": 10800
+    "label": "Building KarPur from your game files (30-60 minutes)"
   }
 }
