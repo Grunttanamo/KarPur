@@ -221,6 +221,25 @@ def copy_romfs_patches(version, out):
         print(f'romfs patches: copied {name} from {src}')
 
 
+def copy_fallback_fonts(exe_dir):
+    """runtime/fonts (free fonts under the SIL Open Font License, with their license texts) into fallback-fonts next to
+    karpur.exe: runtime/font_fallback.c loads one when a shared font of the console is missing, as for a base game as NUP
+    set up without firmware. Copies a file only when its size or date differs, and removes files no longer there."""
+    src, dst = RUNTIME / 'fonts', exe_dir / 'fallback-fonts'
+    if not src.is_dir():
+        return
+    dst.mkdir(exist_ok=True)
+    wanted = {f.name: f for f in src.iterdir() if f.is_file() and f.suffix.lower() in ('.ttf', '.otf', '.txt')}
+    for name, f in wanted.items():
+        target = dst / name
+        st = f.stat()
+        if not target.is_file() or target.stat().st_size != st.st_size or target.stat().st_mtime_ns != st.st_mtime_ns:
+            shutil.copy2(f, target)
+    for old in dst.iterdir():
+        if old.is_file() and old.name not in wanted:
+            old.unlink()
+
+
 def c_string(s):
     return '"' + s.replace('\\', '\\\\').replace('"', '\\"') + '"'
 
@@ -898,6 +917,7 @@ def main():
         return
     for dll in dlls:   # dynamic SDL3 (zlib) and its libiconv (LGPL, unmodified DLL), found next to karpur.exe
         shutil.copy2(dll, exe.parent / dll.name)
+    copy_fallback_fonts(exe.parent)
     sections, image = pe_sections(exe) if WIN else elf_sections(exe)
     print(f'{below_root(exe)}: file {mib(exe.stat().st_size)}, '
           f'image {mib(image)}; ' + ', '.join(f'{k} {mib(v)}' for k, v in sections.items() if k.startswith('.') and v))
