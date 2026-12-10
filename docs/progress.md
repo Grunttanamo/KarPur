@@ -1,5 +1,12 @@
 # Progress
 
+## Setup from a .nup package (2026-12-10)
+
+- KarPur now sets up from a `.nup` (https://github.com/a55uka/nup), ported from PokiNative PRs #87 and #88. It is unencrypted, so the game, its update and DLC as `.nup` need no `prod.keys`. `tools/nup.py` checks the superblock, the TOC hash, bounds and every file's size and SHA-256; the update can be in the game's `.nup` or a second `.nup`; the RomFS is the base game's tree with the update's laid over it, written as a flat `romfs.bin` with `index.json`. A base-only `.nup` alone is refused, since KarPur is built for the 4.0.0 update. A `.nup` game with an `.nsp` update (or an `.xci`/`.nsp` game with a `.nup` update) is refused: the BKTR merge needs both as NCAs.
+- A `.nup` without a firmware folder has no shared system fonts: the runtime then loads the free Noto Sans CJK fonts of `runtime/fonts` (`runtime/font_fallback.c`); the Nintendo button icons stay blank. A firmware folder with a `.nup` still gives the real fonts and then needs `prod.keys`.
+- `recomplauncher.json` lists `.nup` first for the game and the update, and asks for keys only for an `.xci` game or an `.nsp` update. `--update` and `--keys` are single `--x=<path>` arguments, because RecompLauncher leaves out the update a `.nup` holds and the keys a `.nup` does not need. RecompLauncher still offers only `.xci` besides `.nup` (an `.nsp` needs the firmware folder).
+- Checked with stand-in packages only (tests/test_nup.py, and `.nup` files packed by the official NUP tool), not with a real game: extract, RomFS and DLC steps run end to end; the next step needs the real game code. Next: a maintainer test with a real `.nup`, including Japanese and Chinese text and the in-game button prompts. `tests/test_nup.py` and `tests/test_font_fallback.py` are not in CI yet.
+
 ## Project discontinuation (2026-11-18)
 
 - The maintainer announced in the README that KarPur development is discontinued. The repository remains available under its license for anyone who wants to fork or continue the project. Version 0.4.0 is the last release from the original maintainer; no further development is planned by them.
