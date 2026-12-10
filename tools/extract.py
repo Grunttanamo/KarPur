@@ -4,9 +4,10 @@
 
 What it does:
 
-1. Opens the base game, the update and the DLC files (XCI or NSP) with the console's prod.keys.
+1. Opens the base game, the update and the DLC files (XCI or NSP) with the console's prod.keys, or reads the game from
+   a .nup package (unencrypted, no keys: tools/nup.py), with its update in it or in a second .nup.
 2. Extracts the ExeFS (the executables: main, sdk, subsdk*, rtld) of the base game and of the update into
-   game/extracted/{base,update}/exefs, checking every hash.
+   game/extracted/{base,update}/exefs, checking every hash. From a .nup only the update's (the newest) is extracted.
 3. Parses the executables and prints a report: game and versions, module sizes and build IDs, the SDK version,
    middleware, and which SDK functions `main` imports.
 
@@ -16,6 +17,7 @@ game/report/m1-report.txt; the full import list of main goes to game/report/main
 
 import argparse
 import hashlib
+import shutil
 import sys
 import tomllib
 from pathlib import Path
@@ -25,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 try:
     import nso as nsolib
+    import nup
     from switchfs import GameFileError, load_keys, open_container, read_exefs
 except ModuleNotFoundError as e:   # cryptography or lz4 missing
     sys.exit(f'error: Python package missing ({e.name}). Run: .venv\\Scripts\\python -m pip install -r tools\\requirements.txt')
@@ -63,12 +66,26 @@ def load_config(path):
     except tomllib.TOMLDecodeError as e:
         raise GameFileError(f'{path.name} has a syntax error: {e}. Check the quotes and commas.') from None
     game, keys = config.get('game', {}), config.get('keys', {})
-    for name in ('base', 'update'):
-        if not game.get(name):
-            raise GameFileError(f'{path.name}: [game] {name} is missing')
-    if not keys.get('prod'):
-        raise GameFileError(f'{path.name}: [keys] prod is missing')
-    return Path(game['base']), Path(game['update']), [Path(p) for p in game.get('dlc', [])], Path(keys['prod'])
+    if not game.get('base'):
+        raise GameFileError(f'{path.name}: [game] base is missing')
+    base = Path(game['base'])
+    update = Path(game['update']) if game.get('update') else None
+    dlc = [Path(p) for p in game.get('dlc', [])]
+    # A .nup game carries its update (or a second .nup does); an XCI or NSP needs the update NSP.
+    if not update and not is_nup(base):
+        raise GameFileError(f'{path.name}: [game] update is missing')
+    if not keys.get('prod') and needs_keys(base, update, dlc):
+        raise GameFileError(f'{path.name}: [keys] prod is missing (needed for an XCI or NSP)')
+    return base, update, dlc, Path(keys['prod']) if keys.get('prod') else None
+
+
+def is_nup(path):
+    return path is not None and path.suffix.lower() == '.nup'
+
+
+def needs_keys(base, update, dlc):
+    """prod.keys decrypt an XCI or NSP; a .nup is unencrypted, so the game, update and DLC all as .nup need none."""
+    return not all(is_nup(p) for p in [base, *([update] if update else []), *dlc])
 
 
 def inventory(report, label, path, kind, ncas):
@@ -101,6 +118,41 @@ def extract_program(report, label, path, keys, out_dir, *, update):
     return program, files
 
 
+class NupFiles(dict):
+    """The ExeFS files of a .nup game (name: bytes), with the game's application ID."""
+    app_id = 0
+
+
+def extract_nup(report, base_path, update_path, out):
+    """The newest program of a .nup game (its update) into <out>/extracted/update/exefs. The update comes from the game
+    .nup, or from update_path (a second .nup). KarPur is built for the update, so a game without one is refused."""
+    if update_path and not is_nup(update_path):
+        raise GameFileError('the game is a .nup but the update is an NSP: choose the update as a .nup (or a .nup that '
+                            'holds the game with its update), or the game as an XCI or NSP')
+    with nup.Game(base_path, update_path) as game:
+        if not game.has_update:
+            raise GameFileError(f'{base_path.name} holds only the base game, without its update: KarPur needs the '
+                                'update too. Choose a .nup that holds the game with its update, or the update as a '
+                                'second .nup')
+        shutil.rmtree(out / 'extracted' / 'base', ignore_errors=True)   # an earlier XCI or NSP build's
+        exefs = out / 'extracted' / 'update' / 'exefs'
+        count, size = game.extract_exefs(exefs)
+        files = NupFiles({p.name: p.read_bytes() for p in exefs.iterdir() if p.is_file()})
+        files.app_id = game.app_id
+        report(f'Game: {base_path.name} (.nup, {base_path.stat().st_size / 2**30:.2f} GiB, unencrypted, no keys)')
+        if update_path:
+            report(f'Update: {update_path.name} (.nup, {update_path.stat().st_size / 2**30:.2f} GiB)')
+        report(f'  Game: {game.name} ({tid(game.app_id)}), base title version {game.base["version"]}, '
+               f'update title version{"s" if len(game.updates) > 1 else ""} '
+               f'{", ".join(str(u["version"]) for u in game.updates)}')
+        report(f'  ExeFS of title version {game.program["version"]}: {", ".join(sorted(files))} '
+               f'({count} files, {size / 2**20:.1f} MiB, all SHA-256 OK)')
+        report(f'  DLC in the .nup: {", ".join(str(i) for i, _ in game.dlc_titles()) or "none"}')
+    report(f'  main sha256: {short_hash(files["main"])}')
+    report()
+    return files
+
+
 def module_report(report, files):
     modules = {}
     names = [n for n in MODULE_ORDER if n in files] + sorted(n for n in files if n.startswith('subsdk'))
@@ -121,24 +173,41 @@ def main():
     args = parser.parse_args()
 
     base_path, update_path, dlc_paths, keys_path = load_config(args.config)
-    keys = load_keys(keys_path)
+    keys = load_keys(keys_path) if keys_path else None   # None only when every file is a .nup (load_config)
     report = Report()
     report('=' * 26 + ' KarPur M1 report ' + '=' * 26)
 
-    base_nca, base_files = extract_program(report, 'Base game', base_path, keys, args.out / 'extracted' / 'base', update=False)
-    app = base_nca.title_id
-    report(f'  Game: {GAMES.get(app, "UNKNOWN GAME")} ({tid(app)})')
-    report(f'  main sha256: {short_hash(base_files["main"])}')
-    report()
+    if is_nup(base_path):
+        update_files = extract_nup(report, base_path, update_path, args.out)
+        app = update_files.app_id
+    else:
+        if is_nup(update_path):
+            raise GameFileError('the update is a .nup but the game is an XCI or NSP: choose the update as .nsp, or '
+                                'the game as a .nup too')
+        base_nca, base_files = extract_program(report, 'Base game', base_path, keys, args.out / 'extracted' / 'base',
+                                               update=False)
+        app = base_nca.title_id
+        report(f'  Game: {GAMES.get(app, "UNKNOWN GAME")} ({tid(app)})')
+        report(f'  main sha256: {short_hash(base_files["main"])}')
+        report()
 
-    update_nca, update_files = extract_program(report, 'Update', update_path, keys, args.out / 'extracted' / 'update', update=True)
-    update_ids = {n.title_id for n in open_container(update_path, keys)[2]}
-    if not update_ids <= {app, app | 0x800}:
-        raise GameFileError(f'{update_path.name} belongs to another game ({", ".join(map(tid, sorted(update_ids)))})')
-    report(f'  main sha256: {short_hash(update_files["main"])}')
-    report()
+        update_nca, update_files = extract_program(report, 'Update', update_path, keys,
+                                                   args.out / 'extracted' / 'update', update=True)
+        update_ids = {n.title_id for n in open_container(update_path, keys)[2]}
+        if not update_ids <= {app, app | 0x800}:
+            raise GameFileError(f'{update_path.name} belongs to another game ({", ".join(map(tid, sorted(update_ids)))})')
+        report(f'  main sha256: {short_hash(update_files["main"])}')
+        report()
 
     for i, path in enumerate(dlc_paths, 1):
+        if is_nup(path):
+            with nup.Package(path) as package:
+                indices = [index for index, _ in nup.addon_titles([package], app)]
+            report(f'DLC {i}: {path.name} (.nup, {path.stat().st_size / 2**20:.1f} MiB), '
+                   f'DLC of this game: {", ".join(map(str, indices)) or "none"}')
+            if not indices:
+                report('  WARNING: no DLC of this game in it')
+            continue
         kind, _, ncas = open_container(path, keys)
         inventory(report, f'DLC {i}', path, kind, ncas)
         foreign = sorted({n.title_id for n in ncas if base_id(n.title_id) != app})
@@ -184,7 +253,7 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (GameFileError, nsolib.NsoError) as error:
+    except (GameFileError, nup.NupError, nsolib.NsoError) as error:
         sys.exit(f'error: {error}')
     except FileNotFoundError as error:
         sys.exit(f'error: file not found: {error.filename}')
