@@ -7,8 +7,45 @@ using System.Text.Json;
 
 namespace KarPurLauncher;
 
-// The inputs the player chose. Dlc is empty when they have none.
-record Inputs(string Base, string Update, string Dlc, string Keys, string Target, string Firmware = "");
+// The inputs the player chose. Dlc is empty when they have none. A .nup game (unencrypted) needs no prod.keys and holds
+// its update, or has it in a second .nup in Update; Update and Keys are then empty.
+record Inputs(string Base, string Update, string Dlc, string Keys, string Target, string Firmware = "")
+{
+    public static bool IsNup(string path) => path.EndsWith(".nup", StringComparison.OrdinalIgnoreCase);
+    static bool IsNsp(string path) => path.EndsWith(".nsp", StringComparison.OrdinalIgnoreCase);
+
+    // prod.keys decrypt an XCI or NSP (game, update or DLC) and the firmware; .nup files alone need none.
+    public bool NeedsKeys => Firmware != "" || !IsNup(Base) || (Update != "" && !IsNup(Update)) || (Dlc != "" && !IsNup(Dlc));
+
+    // Why these inputs cannot build, or null; input names the wrong one as recomplauncher.json does (game, update, keys,
+    // dlc, firmware). tools/setup_build.py checks the files' contents again.
+    public static string? Problem(Inputs i, out string input)
+    {
+        bool nup = IsNup(i.Base), nsp = IsNsp(i.Base);
+        input = "game";
+        if (!nup && !nsp && !i.Base.EndsWith(".xci", StringComparison.OrdinalIgnoreCase))
+            return "The game must be a .nup, an .xci or an .nsp file.";
+        input = "update";
+        if (nup && i.Update != "" && !IsNup(i.Update))
+            return "Your game is a .nup, so the update must be a .nup too (or none, when your game's .nup holds it). " +
+                   "An update as .nsp needs the game as .xci or .nsp.";
+        if (!nup && !File.Exists(i.Update))
+            return "Choose the update (.nsp): an .xci or .nsp game needs it.";
+        if (!nup && !IsNsp(i.Update))
+            return "With an .xci or .nsp game the update must be an .nsp file.";
+        if (i.Update != "" && !File.Exists(i.Update)) return "The update file was not found.";
+        input = "dlc";
+        if (i.Dlc != "" && (!File.Exists(i.Dlc) || !(IsNsp(i.Dlc) || IsNup(i.Dlc))))
+            return "The DLC file was not found or is not an .nsp or .nup.";
+        input = "firmware";
+        if (i.Firmware != "" && !Directory.Exists(i.Firmware)) return "The firmware folder was not found.";
+        if (nsp && i.Firmware == "") return "An .nsp game needs your console's firmware folder (system .nca files) for the fonts.";
+        input = "keys";
+        if (i.NeedsKeys && !File.Exists(i.Keys))
+            return "Choose your prod.keys: an .xci or .nsp file, and a firmware folder, need them (a .nup does not).";
+        return null;
+    }
+}
 
 // Everything a build does outside the window: unpack the repository files, set up Python, run tools/setup_build.py,
 // then put the launcher and a shortcut into the target folder. Progress comes back through the callbacks on a worker
@@ -86,9 +123,11 @@ class Builder
             WorkingDirectory = root, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false,
             CreateNoWindow = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
         };
-        foreach (var a in new[] { Path.Combine(root, "tools", "setup_build.py"), "--base", inp.Base, "--update", inp.Update,
-                                  "--keys", inp.Keys })
+        foreach (var a in new[] { Path.Combine(root, "tools", "setup_build.py"), "--base", inp.Base })
             psi.ArgumentList.Add(a);
+        // a .nup game may hold its update and needs no prod.keys: the arguments only when they are there
+        if (inp.Update != "") { psi.ArgumentList.Add("--update"); psi.ArgumentList.Add(inp.Update); }
+        if (inp.Keys != "" && inp.NeedsKeys) { psi.ArgumentList.Add("--keys"); psi.ArgumentList.Add(inp.Keys); }
         if (inp.Dlc != "") { psi.ArgumentList.Add("--dlc"); psi.ArgumentList.Add(inp.Dlc); }
         // the shared fonts from the console's system files: a base game as NSP, or an XCI converted from one (issue #18)
         if (inp.Firmware != "") { psi.ArgumentList.Add("--firmware"); psi.ArgumentList.Add(inp.Firmware); }

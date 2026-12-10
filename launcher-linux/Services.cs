@@ -222,6 +222,12 @@ static class Install
         if (process.ExitCode != 0) throw new IOException($"{Path.GetFileName(exe)} exited with code {process.ExitCode}. See Logs for details.");
     }
 
+    public static bool IsNup(string path) => path.EndsWith(".nup", StringComparison.OrdinalIgnoreCase);
+
+    // prod.keys decrypt an XCI or NSP (game, update or DLC) and the firmware; .nup files alone need none.
+    public static bool NeedsKeys(UserState s) => s.Firmware.Length > 0 || !IsNup(s.Base) ||
+        (s.Update.Length > 0 && !IsNup(s.Update)) || (s.Dlc.Length > 0 && !IsNup(s.Dlc));
+
     public static async Task Build(UserState input, Action<string> log, CancellationToken cancel)
     {
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException("The game build requires Linux.");
@@ -236,7 +242,10 @@ static class Install
         await Task.Run(() => Unpack(archive, root, cancel, (done, total) => log($"Project files: {done:N0} of {total:N0} prepared")), cancel);
         string python = Python(root);
         if (!File.Exists(python)) throw new IOException("Bundled Linux Python is missing.");
-        var arguments = new List<string> { "tools/setup_build.py", "--base", input.Base, "--update", input.Update, "--keys", input.Keys, "--keep" };
+        var arguments = new List<string> { "tools/setup_build.py", "--base", input.Base, "--keep" };
+        // a .nup game may hold its update and needs no prod.keys: the arguments only when they are there
+        if (input.Update.Length > 0) arguments.AddRange(["--update", input.Update]);
+        if (input.Keys.Length > 0 && NeedsKeys(input)) arguments.AddRange(["--keys", input.Keys]);
         if (input.Firmware.Length > 0) arguments.AddRange(["--firmware", input.Firmware]);
         if (input.Dlc.Length > 0) arguments.AddRange(["--dlc", input.Dlc]);
         using var writer = new StreamWriter(Path.Combine(root, "launcher-linux.log"), append: true) { AutoFlush = true };
