@@ -3,15 +3,15 @@
 # Keep the single quotes around every path: they let Windows backslashes through unchanged.
 
 [game]
-# Base game dump (NSP or XCI) from your own console
+# Base game dump (NSP or XCI) from your own console, or a .nup (unencrypted, no keys; it can hold the update and DLC)
 base = 'D:\Switch\Dumps\Scarlet-or-Violet-base.nsp'
-# Latest update (NSP) from your own console
+# Latest update (NSP) from your own console; with a .nup game a second .nup, or '' when the game's .nup holds it
 update = 'D:\Switch\Dumps\Scarlet-or-Violet-update.nsp'
-# DLC (add-on content) from your own console: as many files as you have, or leave the list empty: dlc = []
+# DLC (add-on content, NSP or .nup) from your own console: as many files as you have, or leave the list empty: dlc = []
 dlc = [
     'D:\Switch\Dumps\Scarlet-or-Violet-dlc.nsp',
 ]
 
 [keys]
-# prod.keys dumped from your own console (Lockpick_RCM). Tools read it themselves.
+# prod.keys dumped from your own console (Lockpick_RCM). Tools read it themselves. Not needed when every file is a .nup.
 prod = 'D:\Switch\Keys\prod.keys'

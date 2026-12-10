@@ -8,6 +8,10 @@ update's title key and a cleaned copy of prod.keys through private files, and wr
 game/romfs/romfs.bin. hactool verifies all six IVFC hash levels on the way. The script then indexes the image
 (game/romfs/index.json) and prints a report of sizes and counts only.
 
+A .nup game (tools/nup.py) is unencrypted and needs neither keys nor hactool: its base game's RomFS tree with the
+update's laid over it (from the same .nup or a second one) is written as a flat image, the files one after another,
+with the same index.json, every file's size and SHA-256 checked on the way.
+
 Needs about 2.5 times the size of both Program NCAs free while it runs (about 30 GB for Scarlet/Violet), and keeps
 the merged image (about the size of the base Program NCA) afterwards.
 
@@ -33,7 +37,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 try:
-    from extract import load_config
+    from extract import is_nup, load_config
+    import nup
     from switchfs import GameFileError, load_keys, open_container, require
 except ModuleNotFoundError as e:
     sys.exit(f'error: Python package missing ({e.name}). Run: .venv\\Scripts\\python -m pip install -r tools\\requirements.txt')
@@ -190,6 +195,30 @@ def merge(base_path, update_path, keys_path, keys, out_dir):
     result.rename(out_dir)
 
 
+def pack_nup(base, update, out_dir):
+    """The RomFS of a .nup game into out_dir: romfs.bin and index.json, written to romfs-new and moved into place once
+    complete, as merge() does."""
+    if update and not is_nup(update):
+        raise GameFileError('the game is a .nup but the update is an NSP: choose the update as a .nup too')
+    result = out_dir.parent / 'romfs-new'
+    if result.exists():
+        shutil.rmtree(result)
+    result.mkdir()
+    with nup.Game(base, update) as game:
+        need = sum(package.length for package in game.packages)
+        free = shutil.disk_usage(out_dir.parent).free
+        require(free > need, f'need about {need / 2**30:.0f} GiB free on the drive of {out_dir.parent}, '
+                             f'only {free / 2**30:.0f} GiB are free')
+        say(f'Writing the RomFS of {game.name} from the .nup (title versions '
+            f'{", ".join(str(t["version"]) for t in game.layers)}) ...')
+        t = time.perf_counter()
+        count, size, digest = game.pack_romfs(result / 'romfs.bin', result / 'index.json')
+    say(f'  done in {time.perf_counter() - t:.0f}s: {count} files, {size / 2**30:.2f} GiB, every SHA-256 OK')
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    result.rename(out_dir)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--config', type=Path, default=ROOT / 'config.local.toml')
@@ -197,24 +226,37 @@ def main():
     ap.add_argument('--index-only', action='store_true', help='only index and report an existing romfs.bin')
     args = ap.parse_args()
 
+    packed = False
     if not args.index_only:
-        if not HACTOOL.is_file():
-            raise GameFileError(f'{HACTOOL} missing: run .venv\\Scripts\\python tools\\build_hactool.py first')
         base, update, _, keys_path = load_config(args.config)
-        keys = load_keys(keys_path)
         args.out.parent.mkdir(parents=True, exist_ok=True)
-        merge(base, update, keys_path, keys, args.out)
+        if is_nup(base):
+            pack_nup(base, update, args.out)
+            packed = True
+        else:
+            if not HACTOOL.is_file():
+                raise GameFileError(f'{HACTOOL} missing: run .venv\\Scripts\\python tools\\build_hactool.py first')
+            keys = load_keys(keys_path)
+            merge(base, update, keys_path, keys, args.out)
 
     image = args.out / 'romfs.bin'
     require(image.is_file(), f'{image} missing')
-    say('Indexing and hashing the RomFS ...')
-    files = index_romfs(image)
-    with image.open('rb') as f:
-        digest = hashlib.file_digest(f, 'sha256').hexdigest()
-    (args.out / 'index.json').write_text(json.dumps(
-        {'status': 'pass', 'integrity': 'BKTR merge by hactool; all six IVFC levels verified',
-         'romfs_size': image.stat().st_size, 'romfs_sha256': digest,
-         'files': [{'path': p, 'offset': o, 'size': s} for p, o, s in files]}, indent=1) + '\n', encoding='utf-8')
+    index = args.out / 'index.json'
+    if packed or (args.index_only and index.is_file() and
+                  json.loads(index.read_text(encoding='utf-8')).get('integrity', '').startswith('.nup')):
+        # A flat image from a .nup has no RomFS tables: its index.json is the index.
+        manifest = json.loads((args.out / 'index.json').read_text(encoding='utf-8'))
+        files = [(f['path'], f['offset'], f['size']) for f in manifest['files']]
+        digest = manifest['romfs_sha256']
+    else:
+        say('Indexing and hashing the RomFS ...')
+        files = index_romfs(image)
+        with image.open('rb') as f:
+            digest = hashlib.file_digest(f, 'sha256').hexdigest()
+        (args.out / 'index.json').write_text(json.dumps(
+            {'status': 'pass', 'integrity': 'BKTR merge by hactool; all six IVFC levels verified',
+             'romfs_size': image.stat().st_size, 'romfs_sha256': digest,
+             'files': [{'path': p, 'offset': o, 'size': s} for p, o, s in files]}, indent=1) + '\n', encoding='utf-8')
 
     lines = ['=' * 26 + ' KarPur RomFS report ' + '=' * 25,
              f'RomFS image: {image.stat().st_size / 2**30:.2f} GiB, {len(files)} files, sha256 {digest[:16]}',
@@ -246,7 +288,7 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except GameFileError as error:
+    except (GameFileError, nup.NupError) as error:
         sys.exit(f'error: {error}')
     except FileNotFoundError as error:
         sys.exit(f'error: file not found: {error.filename}')

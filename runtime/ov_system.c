@@ -12,7 +12,8 @@
 //   TOTK_ASSUME_FOCUS=1|0              1 (default, the Game tab's row): GetCurrentFocusState always reports in focus,
 //                                      whatever the window says; 0: out of focus while the window is, as on a Switch
 //   TOTK_SHARED_FONTS=<dir>            nn::pl shared fonts (tools/extract_fonts.py output), default
-//                                      <romfs>/../firmware/shared-fonts
+//                                      <romfs>/../firmware/shared-fonts; without the variable a missing font falls
+//                                      back to the free one in fallback-fonts next to karpur.exe (font_fallback.c)
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,6 +21,7 @@
 #include <time.h>
 
 #include "cfg.h"
+#include "font_fallback.h"
 #include "fs.h"
 #include "host.h"
 #include "ov.h"
@@ -759,13 +761,20 @@ static void ov_user_difference(Cpu *c) {
 // shared memory holds; Address is 8 bytes past the file start (after the BFTTF header) and Size the decoded font size,
 // as in MNG. The load state is always Loaded: the game spins until it is, so missing files stop with a named fatal at
 // Address/Size instead of a hang. TOTK_SHARED_FONTS=<dir> overrides <romfs>/../firmware/shared-fonts (KarPur: inside
-// game/, which git ignores; TotK used <romfs>/../../firmware). Violet asks for every type at start.
-#define SHARED_FONT_TYPES 6
+// game/, which git ignores; TotK used <romfs>/../../firmware). Violet asks for every type at start. KarPur: a base game
+// as NUP set up without firmware has no shared fonts; a missing file then falls back to a free font of the same
+// script (font_fallback.c), so only a font that is neither there nor in fallback-fonts stops with the fatal.
+#define SHARED_FONT_TYPES OV_SHARED_FONT_TYPES
 #define BFTTF_MAGIC 0x7f9a0218u
 static const char *const font_files[SHARED_FONT_TYPES] = {
     "0-standard.bfttf", "1-chinese-simplified.bfttf", "2-chinese-simplified-extension.bfttf",
     "3-chinese-traditional.bfttf", "4-korean.bfttf", "5-nintendo-extension.bfttf"};
-static struct { PlatMutex lock; const uint8_t *file[SHARED_FONT_TYPES]; uint64_t size[SHARED_FONT_TYPES]; } fonts;
+static struct {
+    PlatMutex lock;
+    const uint8_t *file[SHARED_FONT_TYPES];
+    uint64_t size[SHARED_FONT_TYPES];
+    uint8_t fallback[SHARED_FONT_TYPES];   // KarPur: the free font of font_fallback.c stands in for a missing file
+} fonts;
 
 const char *ov_shared_font_dir(char *buf, size_t n) {
     const char *e = cfg_get("TOTK_SHARED_FONTS");
@@ -794,6 +803,47 @@ uint64_t ov_bfttf_size(const uint8_t *p, uint64_t len) {
 
 static const char *font_type_name(int64_t t) { return font_files[t] + 2; }
 
+// fallback-fonts next to karpur.exe, where tools/build_game.py copies runtime/fonts.
+static void fallback_font_dir(char *buf, size_t n) {
+    char exe[PLAT_PATH_MAX];
+    int len = plat_exe_path(exe, sizeof exe);
+    char *cut = len && len < (int)sizeof exe ? plat_last_sep(exe) : NULL;
+    if (cut) *cut = 0;
+    snprintf(buf, n, "%s/fallback-fonts", cut ? exe : ".");
+}
+
+static void *fallback_alloc(uint64_t n) { return mem_kernel_alloc(n, 16); }
+
+// The free font for type t when its shared font file is missing: types that share a file (1 and 2; 0 and 5) share one
+// copy. 1 when it is loaded into fonts.file[t], 0 when it is missing too. TOTK_SHARED_FONTS names the exact fonts to
+// use, so with it set a missing file stays the named fatal (the fatal children of --probe-services rely on that).
+static int fallback_font(int64_t t, const char *missing) {
+    const char *e = cfg_get("TOTK_SHARED_FONTS");
+    if (e && *e) return 0;
+    const char *name = ov_fallback_font_file((int)t);
+    for (int u = 0; u < SHARED_FONT_TYPES; u++)
+        if (u != t && fonts.file[u] && fonts.fallback[u] && !strcmp(ov_fallback_font_file(u), name)) {
+            fonts.size[t] = fonts.size[u];
+            fonts.fallback[t] = 1;
+            __atomic_store_n(&fonts.file[t], fonts.file[u], __ATOMIC_RELEASE);
+            rt_log("pl: shared font %lld (%s): not in %s; using the free fallback %s already loaded for type %d",
+                   (long long)t, font_type_name(t), missing, name, u);
+            return 1;
+        }
+    char dir[PLAT_PATH_MAX], path[PLAT_PATH_MAX + 64];
+    uint8_t *p;
+    fallback_font_dir(dir, sizeof dir);
+    uint64_t size = ov_fallback_font_load(dir, (int)t, fallback_alloc, &p, path, sizeof path);
+    if (!size) return 0;
+    fonts.size[t] = size;
+    fonts.fallback[t] = 1;
+    __atomic_store_n(&fonts.file[t], p, __ATOMIC_RELEASE);
+    rt_log("pl: shared font %lld (%s): not in %s; using the free fallback %s, %llu bytes%s", (long long)t,
+           font_type_name(t), missing, path, (unsigned long long)size,
+           t == 5 ? " (a placeholder: the Nintendo button icons have no free equivalent and stay blank)" : "");
+    return 1;
+}
+
 static int64_t font_type(Cpu *c, const char *fn) {
     int64_t t = (int32_t)arg_x(c, 0);
     if (t < 0 || t >= SHARED_FONT_TYPES) rt_fatal("nn::pl::%s: invalid shared font type %lld", fn, (long long)t);
@@ -801,17 +851,23 @@ static int64_t font_type(Cpu *c, const char *fn) {
 }
 static void ov_font_state(Cpu *c) { font_type(c, "GetSharedFontLoadState"); ret_x(c, 1); }
 
-// The font of type t, read and checked on first use; a named fatal when it is missing or damaged.
+// The font of type t, read and checked on first use; the free fallback when the file is missing (KarPur), a named
+// fatal when that is missing too or the file is damaged.
 static const uint8_t *font_data(Cpu *c, const char *fn, int64_t t) {
     plat_mutex_lock(&fonts.lock);
     if (!fonts.file[t]) {
         char dir[PLAT_PATH_MAX], path[PLAT_PATH_MAX + 64], lr[96];
         snprintf(path, sizeof path, "%s/%s", ov_shared_font_dir(dir, sizeof dir), font_files[t]);
         FILE *f = fopen(path, "rb");
+        if (!f && fallback_font(t, path)) {
+            const uint8_t *p = fonts.file[t];
+            plat_mutex_unlock(&fonts.lock);
+            return p;
+        }
         if (!f)
-            rt_fatal("nn::pl::%s(%lld) from %s: no shared font %s; run tools/extract_fonts.py (takes them from the "
-                     "base game XCI) or set TOTK_SHARED_FONTS", fn, (long long)t,
-                     caller(c, lr, sizeof lr), path);
+            rt_fatal("nn::pl::%s(%lld) from %s: no shared font %s and no free fallback in fallback-fonts next to the "
+                     "exe; run tools/extract_fonts.py (takes them from the base game XCI or firmware) or set "
+                     "TOTK_SHARED_FONTS", fn, (long long)t, caller(c, lr, sizeof lr), path);
         plat_fseek64(f, 0, SEEK_END);
         int64_t len = plat_ftell64(f);
         plat_fseek64(f, 0, SEEK_SET);
@@ -828,9 +884,7 @@ static const uint8_t *font_data(Cpu *c, const char *fn, int64_t t) {
         uint32_t key = be32(p) ^ BFTTF_MAGIC;
         uint8_t kb[4] = {(uint8_t)(key >> 24), (uint8_t)(key >> 16), (uint8_t)(key >> 8), (uint8_t)key};
         for (int64_t i = 8; i < len; i++) p[i] ^= kb[(i - 8) & 3];
-        uint32_t hw_magic = 0x18029a7fu ^ 0x49621806u, hw_size = (uint32_t)size ^ 0x49621806u;
-        memcpy(p, &hw_magic, 4);   // little-endian, as pl writes it
-        for (int k = 0; k < 4; k++) p[4 + k] = (uint8_t)(hw_size >> (24 - 8 * k));
+        ov_pl_font_header(p, (uint32_t)size);   // magic little-endian, size big-endian, as pl writes it
         fonts.size[t] = size;
         __atomic_store_n(&fonts.file[t], p, __ATOMIC_RELEASE);
         rt_log("pl: shared font %lld (%s): %llu bytes from %s", (long long)t, font_type_name(t),

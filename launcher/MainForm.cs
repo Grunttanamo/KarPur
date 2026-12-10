@@ -390,10 +390,11 @@ partial class MainForm : Form
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        FileRow(grid, "Base game (.xci or .nsp)", baseBox, () => PickFile(baseBox, "Base game (*.xci;*.nsp)|*.xci;*.nsp|XCI cartridge dump|*.xci|NSP base game (needs firmware)|*.nsp"));
-        FileRow(grid, "Update (.nsp)", updateBox, () => PickFile(updateBox, "Update as NSP|*.nsp"));
-        FileRow(grid, "DLC (.nsp, optional)", dlcBox, () => PickFile(dlcBox, "DLC as NSP|*.nsp"));
-        FileRow(grid, "prod.keys", keysBox, () => PickFile(keysBox, "Keys|*.keys|All files|*.*"));
+        // A .nup (unencrypted, no keys) can hold the update and DLC; an .xci or .nsp needs prod.keys and the update as .nsp.
+        FileRow(grid, "Base game (.nup, .xci or .nsp)", baseBox, () => PickFile(baseBox, "Base game (*.nup;*.xci;*.nsp)|*.nup;*.xci;*.nsp|NUP package (no keys needed)|*.nup|XCI cartridge dump|*.xci|NSP base game (needs firmware)|*.nsp"));
+        FileRow(grid, "Update (.nsp, or .nup; none if your .nup holds it)", updateBox, () => PickFile(updateBox, "Update (*.nsp;*.nup)|*.nsp;*.nup|Update as NSP|*.nsp|Update as NUP|*.nup"));
+        FileRow(grid, "DLC (.nsp or .nup, optional)", dlcBox, () => PickFile(dlcBox, "DLC (*.nsp;*.nup)|*.nsp;*.nup"));
+        FileRow(grid, "prod.keys (not for a .nup)", keysBox, () => PickFile(keysBox, "Keys|*.keys|All files|*.*"));
         // Optional: the console's system NCAs for the shared fonts, when the base game is an NSP or an XCI converted from
         // one, which lacks them (issue #18).
         FileRow(grid, "Firmware folder (NSP or converted XCI)", firmwareBox, PickFirmware);
@@ -843,7 +844,14 @@ partial class MainForm : Form
     // Messages for what the player can fix before anything runs.
     string? CheckInputs()
     {
-        if (!File.Exists(baseBox.Text)) return "Please choose your base game (.xci or .nsp).";
+        if (!File.Exists(baseBox.Text)) return "Please choose your base game (.nup, .xci or .nsp).";
+        if (Inputs.IsNup(baseBox.Text))
+        {
+            var nupInputs = new Inputs(baseBox.Text, updateBox.Text, dlcBox.Text, keysBox.Text, targetBox.Text, firmwareBox.Text);
+            string? nupProblem = Inputs.Problem(nupInputs, out _);
+            if (nupProblem != null) return nupProblem;
+            return targetBox.Text == "" ? "Please choose a target folder." : null;
+        }
         bool nsp = baseBox.Text.EndsWith(".nsp", StringComparison.OrdinalIgnoreCase);
         if (!baseBox.Text.EndsWith(".xci", StringComparison.OrdinalIgnoreCase) && !nsp)
             return "The base game must be an .xci file (or an .nsp together with a firmware folder).";
@@ -854,8 +862,9 @@ partial class MainForm : Form
                    "console's system files (.nca) as \"Firmware folder\", or use an .xci.";
         if (!File.Exists(updateBox.Text) || !updateBox.Text.EndsWith(".nsp", StringComparison.OrdinalIgnoreCase))
             return "Please choose the update (.nsp).";
-        if (dlcBox.Text != "" && (!File.Exists(dlcBox.Text) || !dlcBox.Text.EndsWith(".nsp", StringComparison.OrdinalIgnoreCase)))
-            return "The DLC file was not found or is not an .nsp. Leave the field empty if you have no DLC.";
+        if (dlcBox.Text != "" && (!File.Exists(dlcBox.Text) || !(dlcBox.Text.EndsWith(".nsp", StringComparison.OrdinalIgnoreCase) ||
+                                                              Inputs.IsNup(dlcBox.Text))))
+            return "The DLC file was not found or is not an .nsp or .nup. Leave the field empty if you have no DLC.";
         if (!File.Exists(keysBox.Text)) return "Please choose your prod.keys.";
         if (targetBox.Text == "") return "Please choose a target folder.";
         return null;

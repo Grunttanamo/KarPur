@@ -42,6 +42,20 @@ KEY_LINE = re.compile(
 # Paths that are allowed to exceed MAX_BYTES (for example vendored sources).
 LARGE_OK_PREFIXES = ("third_party/",)
 
+# The free fallback fonts (SIL Open Font License, runtime/fonts/OFL-*.txt) may be bigger too: only TrueType or OpenType
+# files in that folder, so no other data can pass under their name.
+FREE_FONT_DIR = "runtime/fonts/"
+FREE_FONT_SUFFIXES = {".ttf", ".otf"}
+SFNT_MAGICS = (b"\x00\x01\x00\x00", b"OTTO", b"true")
+
+
+def large_ok(path: Path, data: bytes) -> bool:
+    name = path.as_posix()
+    if name.startswith(LARGE_OK_PREFIXES):
+        return True
+    return (name.startswith(FREE_FONT_DIR) and "/" not in name[len(FREE_FONT_DIR):]
+            and path.suffix.lower() in FREE_FONT_SUFFIXES and data[:4] in SFNT_MAGICS)
+
 
 def list_files(staged: bool) -> list[Path]:
     if staged:
@@ -62,7 +76,7 @@ def problems_for(path: Path) -> list[str]:
     if not path.is_file():
         return found
     data = path.read_bytes()
-    if len(data) > MAX_BYTES and not path.as_posix().startswith(LARGE_OK_PREFIXES):
+    if len(data) > MAX_BYTES and not large_ok(path, data):
         found.append(f"larger than {MAX_BYTES // 1024} KiB")
     if path.as_posix() != "tools/check_content.py" and GENERATED_MARKER.encode() in data:
         found.append("generated from game code")

@@ -20,32 +20,34 @@ static class Program
     }
 
     // Build from an external launcher using the same installer as the Setup tab.
-    // Paths are passed as individual arguments and may contain spaces.
+    // Paths are passed as individual arguments and may contain spaces: "--update <path>" or "--update=<path>" (the form
+    // RecompLauncher uses for an input it may leave out, such as the update a .nup already holds).
     static int Prepare(string[] args)
     {
         string? Opt(string name)
         {
             int i = Array.IndexOf(args, name);
-            return i >= 0 && i + 1 < args.Length ? args[i + 1] : null;
+            if (i >= 0 && i + 1 < args.Length) return args[i + 1];
+            return args.FirstOrDefault(a => a.StartsWith(name + "=", StringComparison.Ordinal))?[(name.Length + 1)..];
         }
         static int Fail(string message)
         {
             Console.Error.WriteLine(message.Replace("\r", " ").Replace("\n", " "));
             return 1;
         }
+        // A file the player picked that is wrong: RecompLauncher marks that input (recomplauncher.json ids) with the reason.
+        static int Wrong(string input, string message)
+        {
+            Console.WriteLine($"wrong-input {input} {message}");
+            return Fail(message);
+        }
         string target = Opt("--target") ?? Path.GetDirectoryName(Environment.ProcessPath) ?? "";
         if (target != "") target = Path.TrimEndingDirectorySeparator(target);
         var inp = new Inputs(Opt("--game") ?? "", Opt("--update") ?? "", Opt("--dlc") ?? "", Opt("--keys") ?? "", target,
                              Opt("--firmware") ?? "");
-        if (!File.Exists(inp.Base)) return Fail("The base game (.xci or .nsp) given with --game was not found.");
-        bool nsp = inp.Base.EndsWith(".nsp", StringComparison.OrdinalIgnoreCase);
-        if (!nsp && !inp.Base.EndsWith(".xci", StringComparison.OrdinalIgnoreCase))
-            return Fail("The base game must be an .xci or .nsp file.");
-        if (!File.Exists(inp.Update)) return Fail("The update (.nsp) given with --update was not found.");
-        if (!File.Exists(inp.Keys)) return Fail("The prod.keys given with --keys was not found.");
-        if (inp.Dlc != "" && !File.Exists(inp.Dlc)) return Fail("The DLC file given with --dlc was not found.");
-        if (inp.Firmware != "" && !Directory.Exists(inp.Firmware)) return Fail("The firmware folder given with --firmware was not found.");
-        if (nsp && inp.Firmware == "") return Fail("An NSP base game needs --firmware <folder> with system .nca files.");
+        if (!File.Exists(inp.Base)) return Fail("The base game (.nup, .xci or .nsp) given with --game was not found.");
+        string? problem = Inputs.Problem(inp, out string input);
+        if (problem != null) return Wrong(input, problem);
         if (inp.Target == "") return Fail("No target folder.");
 
         string status = "Starting";

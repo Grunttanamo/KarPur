@@ -122,6 +122,7 @@ The **KarPur Launcher** does all the building for you.
 | 🟡 | ***Pokémon Scarlet*, base game as `.xci`** | Works according to community reports; not tested by the maintainer |
 | 🟢 | **DLC as `.nsp`** (optional) | Confirmed working, including the story areas |
 | 🟡 | **Base game as `.nsp`** (an eShop copy, or an `.xci` converted from one) | Merges with the update since launcher 0.3.5 (#40). It also needs a **firmware folder**: the system fonts come from the cartridge image, so an eShop copy takes them from your console's system files (the launcher's *Firmware folder*) |
+| 🟡 | **Game as `.nup`** ([NUP](https://github.com/a55uka/nup) package: unencrypted, can hold the update 4.0.0 and DLC, or take the update as a second `.nup`) | Needs no `prod.keys` and no firmware folder (free fallback fonts, without the Nintendo button icons); tested with stand-in packages, not yet with a real game |
 | 🔴 | Other updates than 4.0.0 | Not tested so not supported |
 
 You also need **`prod.keys`** from the same console.

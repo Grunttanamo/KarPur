@@ -58,7 +58,10 @@ def main():
     if os.name != 'nt':
         sys.exit('game_icon: Windows only (the icon is a Windows resource)')
     config = tomllib.loads(a.config.read_text(encoding='utf-8'))
-    base, keys_path = Path(config['game']['base']), Path(config['keys']['prod'])
+    base, prod = Path(config['game']['base']), config.get('keys', {}).get('prod')
+    if base.suffix.lower() == '.nup':   # no Control NCA in a .nup: the exe just gets no icon (setup_build.py icon())
+        sys.exit('game_icon: the game is a .nup (no Control NCA to take the icon from), so karpur.exe gets no icon')
+    keys_path = Path(prod)
     keys = load_keys(keys_path)
     _, tickets, ncas = open_container(base, keys)
     controls = [n for n in ncas if n.content_type == 2]

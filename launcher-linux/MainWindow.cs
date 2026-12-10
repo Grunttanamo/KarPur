@@ -303,11 +303,11 @@ sealed class MainWindow : Window
         Page("Setup", "Build your game on Linux",
             Card(Stack(Text("Installation folder", 20), Pick("target", "Folder for KarPur", state.Target, true, v => state.Target = v))),
             Card(Stack(Text("Your game files", 20),
-                Pick("base", "Base game (.xci or .nsp)", state.Base, false, v => state.Base = v, "xci", "nsp"),
-                Pick("update", "Update (.nsp)", state.Update, false, v => state.Update = v, "nsp"),
-                Pick("keys", "Your console's prod.keys", state.Keys, false, v => state.Keys = v, "keys"),
+                Pick("base", "Base game (.nup, .xci or .nsp)", state.Base, false, v => state.Base = v, "nup", "xci", "nsp"),
+                Pick("update", "Update (.nsp, or .nup; none if your .nup holds it)", state.Update, false, v => state.Update = v, "nsp", "nup"),
+                Pick("keys", "Your console's prod.keys (not for a .nup)", state.Keys, false, v => state.Keys = v, "keys"),
                 Pick("firmware", "Firmware folder (NSP or converted XCI)", state.Firmware, true, v => state.Firmware = v),
-                Pick("dlc", "DLC (.nsp, optional)", state.Dlc, false, v => state.Dlc = v, "nsp"))),
+                Pick("dlc", "DLC (.nsp or .nup, optional)", state.Dlc, false, v => state.Dlc = v, "nsp", "nup"))),
             Card(Stack(Text("Ready to build", 20),
                 Text("The AppImage includes the compiler, Python, and required development files. Select your own game files and allow at least 30 GB of free disk space. The first build can take a while.", 14, "#C1B7D1"))),
             Action("Install / update / repair", Build, true));
@@ -322,8 +322,15 @@ sealed class MainWindow : Window
         state.Keys = inputs["keys"].Text?.Trim() ?? "";
         state.Firmware = inputs["firmware"].Text?.Trim() ?? "";
         state.Dlc = inputs["dlc"].Text?.Trim() ?? "";
-        if (!File.Exists(state.Base) || !File.Exists(state.Update) || !File.Exists(state.Keys))
-            throw new IOException("Select existing files for the base game, update, and prod.keys.");
+        // A .nup game (unencrypted) needs no prod.keys and holds its update, or has it in a second .nup.
+        bool nup = Install.IsNup(state.Base);
+        if (!File.Exists(state.Base)) throw new IOException("Select your base game (.nup, .xci or .nsp).");
+        if (nup && state.Update.Length > 0 && !Install.IsNup(state.Update))
+            throw new IOException("Your game is a .nup, so the update must be a .nup too (or none, when your game's .nup holds it).");
+        if ((!nup || state.Update.Length > 0) && !File.Exists(state.Update))
+            throw new IOException("Select the update: an .xci or .nsp game needs it as .nsp.");
+        if (Install.NeedsKeys(state) && !File.Exists(state.Keys))
+            throw new IOException("Select your prod.keys: an .xci or .nsp file, and a firmware folder, need them (a .nup does not).");
         if (Path.GetExtension(state.Base).Equals(".nsp", StringComparison.OrdinalIgnoreCase) &&
             !Directory.Exists(state.Firmware))
             throw new IOException("An NSP base game needs your console's firmware folder for shared fonts. Choose it in Setup.");
